@@ -46,8 +46,9 @@ export async function v2RpcWithRetry(attempt, delays = V2_RPC_RETRY_DELAYS_MS, s
 }
 
 // Server transports are structurally incapable of broadcasting or signing.
-export function createReadOnlyV2Transport({ profile = ARC_TESTNET_PROFILE } = {}) {
+export function createReadOnlyV2Transport({ profile = ARC_TESTNET_PROFILE, chainCheckTtlMs = 0 } = {}) {
   assertV2Profile(profile);
+  let chainChecked = null;
   async function read(method, params) {
     const { id, payload } = await v2RpcWithRetry(async () => {
       const id = ++nextRpcId;
@@ -66,8 +67,11 @@ export function createReadOnlyV2Transport({ profile = ARC_TESTNET_PROFILE } = {}
     if (!RPC_METHODS.has(method) || /(?:send|sign|personal_sign|wallet_)/i.test(method)) throw new Error('V2_RPC_METHOD_DENIED');
     // Re-check the actual endpoint before every data request; never trust a
     // configured/static network or leak profile-external reads before this gate.
-    const chain = await read('eth_chainId', []);
+    // A runtime may accept one proof of its fixed endpoint for a few seconds.
+    const fresh = chainChecked && Date.now() - chainChecked.at < chainCheckTtlMs;
+    const chain = fresh ? chainChecked.chain : await read('eth_chainId', []);
     if (typeof chain !== 'string' || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(chain) || BigInt(chain) !== profile.canonicalChainId) throw new Error('V2_RPC_CHAIN_MISMATCH');
+    if (!fresh) chainChecked = { chain, at: Date.now() };
     if (method === 'eth_getBlockReceipts' && profile.name === 'local-hardhat') {
       // Hardhat does not implement this bulk method. Read every actual receipt
       // from its exact ordered header transaction list; never fabricate empty logs.
@@ -91,10 +95,10 @@ export function createReadOnlyV2Transport({ profile = ARC_TESTNET_PROFILE } = {}
 }
 export const readOnlyV2Transport = createReadOnlyV2Transport();
 
-export function defaultV2ReaderFactory({ toBlockTag, profile = ARC_TESTNET_PROFILE } = {}) {
+export function defaultV2ReaderFactory({ toBlockTag, profile = ARC_TESTNET_PROFILE, transport: suppliedTransport } = {}) {
   assertV2Profile(profile);
   if (toBlockTag !== undefined && (typeof toBlockTag !== 'string' || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(toBlockTag))) throw new TypeError('invalid pinned block');
-  const base = createReadOnlyV2Transport({ profile });
+  const base = suppliedTransport ?? createReadOnlyV2Transport({ profile });
   const transport = (method, params) => method === 'eth_blockNumber' && toBlockTag !== undefined ? Promise.resolve(toBlockTag) : base(method, params);
   return createV2ChainReader({ transport, profile, chainId: profile.canonicalChainId, marketplace: profile.marketplace, vault: profile.vault });
 }

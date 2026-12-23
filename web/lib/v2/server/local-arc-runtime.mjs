@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 import { ARC_TESTNET_PROFILE, assertV2Profile } from '../chain-profile.mjs';
 import { MIGRATIONS, createPgDb } from './db.mjs';
 import { createV2SignatureVerifier } from './api-signatures.mjs';
+import { createSharedSnapshotTransport } from './shared-snapshot-transport.mjs';
 import { createV2Api, createReadOnlyV2Transport, defaultV2ReaderFactory } from './api-runtime.mjs';
 
 const API_ORIGIN = 'http://127.0.0.1:3102';
@@ -78,8 +79,9 @@ export async function createLocalArcRuntime({ env = process.env, pool: suppliedP
   const db = createPgDb({ pool });
   try {
     await verifyLocalArcMigrations(db);
-    const transport = createReadOnlyV2Transport({ profile });
-    const readerFactory = (options = {}) => defaultV2ReaderFactory({ ...options, profile });
+    const transport = createReadOnlyV2Transport({ profile, chainCheckTtlMs: 10_000 });
+    const shared = createSharedSnapshotTransport(transport);
+    const readerFactory = (options = {}) => defaultV2ReaderFactory({ ...options, profile, transport: shared });
     const verifier = createV2SignatureVerifier({ transport, readerFactory });
     const api = createV2Api({ db, origin: API_ORIGIN, profile, readerFactory, getHealth: readIndexerHealth, transport, verifyWalletSignature: verifier.verifyWalletSignature, readSignature: verifier.readSignature });
     return Object.freeze({ ...api, db, pool, profile, origin: API_ORIGIN, readerFactory, getHealth: readIndexerHealth, transport });

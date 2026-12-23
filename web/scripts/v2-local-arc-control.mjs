@@ -25,7 +25,8 @@ async function start(kind, script, args = []) {
   await invoke('start', { name: names[kind], cwd: web, script, args, interpreter: process.execPath, filter_env: filterEnv, env, autorestart: false, kill_timeout: kind === 'indexer' ? 75000 : 15000, shutdown_with_message: kind !== 'web', out_file: path.join(home, 'logs', kind + '-out.log'), error_file: path.join(home, 'logs', kind + '-error.log'), time: true });
 }
 async function poolReady() {
-  for (let attempt = 0; attempt < 60; attempt++) {
+  // Recovery after the computer was switched off mid-run has taken over two minutes.
+  for (let attempt = 0; attempt < 600; attempt++) {
     const pool = new Pool({ host: '127.0.0.1', port: 54329, database: 'postgres', user: 'postgres', ssl: false, max: 1, connectionTimeoutMillis: 1000 });
     try { await pool.query('SELECT 1'); return pool; } catch { await pool.end(); await pause(500); }
   }
