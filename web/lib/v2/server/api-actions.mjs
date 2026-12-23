@@ -29,6 +29,10 @@ const FULL_SIGNATURES = Object.freeze({
   revokeMutual: 'revokeMutual(uint256,uint256)',
   claimOpenJobTimeout: 'claimOpenJobTimeout(uint256,uint256)',
   claimDeliveryTimeout: 'claimDeliveryTimeout(uint256,uint256)',
+  claimReviewTimeout: 'claimReviewTimeout(uint256,uint256)',
+  claimDisputeTimeout: 'claimDisputeTimeout(uint256,uint256)',
+  releaseFaultReview: 'releaseFaultReview(uint256,uint256)',
+  cancelOpenJob: 'cancelOpenJob(uint256,uint256)',
   withdrawStake: 'withdrawStake(uint256)',
   withdrawCredit: 'withdrawCredit()',
   registerOperator: 'registerOperator()',
@@ -39,6 +43,9 @@ const ABI_ITEMS = new Map([
   ...actionManifest.contracts.vault.abi.map((item) => [`vault:${item.name}`, item]),
 ]);
 const SUPPORTED = new Set(Object.keys(FULL_SIGNATURES));
+// Anyone may trigger these once the on-chain clock allows it; the contract fixes
+// who is paid, so the caller's role never changes the outcome.
+const PERMISSIONLESS_TIMEOUTS = new Set(['claimOpenJobTimeout', 'claimDeliveryTimeout', 'claimReviewTimeout', 'claimDisputeTimeout', 'releaseFaultReview']);
 const POLICY = Object.freeze({ maxExtensionTotal: BigInt(actionManifest.policy.maxExtensionTotal), stakeFloor: BigInt(actionManifest.policy.stakeFloor), stakeRound: BigInt(actionManifest.policy.stakeRound), collateralBps: BigInt(actionManifest.policy.collateralBps) });
 const SEVEN_DAYS = 7n * 86400n;
 const MAX_ARBITRATION = 21n * 86400n;
@@ -210,13 +217,14 @@ export function createV2ActionsApi({ db, auth, readerFactory, getHealth, origin,
   }
   function chainNow(snap) { if (typeof snap?.blockTimestamp !== 'bigint') fail('READER_UNAVAILABLE', 503); return snap.blockTimestamp; }
   function jobUint(job, name) { try { return uint(String(job?.[name] ?? ''), 'READER_UNAVAILABLE'); } catch (e) { if (e instanceof ActionError) fail('READER_UNAVAILABLE', 503); throw e; } }
+  function disputeDeadline(job) { const hard = jobUint(job, 'episodeStart') + MAX_ARBITRATION - jobUint(job, 'disputeTimeUsed'); const idle = jobUint(job, 'lastAdminActionAt') + SEVEN_DAYS; return hard < idle ? hard : idle; }
   function financialWindowOpen(job, now) {
     const status = Number(job.status);
     if (status === 1) return now < jobUint(job, 'deliveryDeadline');
     if (status === 2) return now < jobUint(job, 'reviewDeadline');
     if (status === 3) return true;
     if (status === 4) return now < jobUint(job, 'repairDeadline');
-    if (status === 5) { const hard = jobUint(job, 'episodeStart') + MAX_ARBITRATION - jobUint(job, 'disputeTimeUsed'); const idle = jobUint(job, 'lastAdminActionAt') + SEVEN_DAYS; return now < (hard < idle ? hard : idle); }
+    if (status === 5) return now < disputeDeadline(job);
     return status < 6;
   }
   function requiredStake(reward) {
@@ -238,7 +246,7 @@ export function createV2ActionsApi({ db, auth, readerFactory, getHealth, origin,
     return json({ action: value.action, role: 'account', transaction: prepared.transaction, intentId: prepared.intentId, expected: prepared.expected, expiry: prepared.expiryISOorEpochMillis, expiryISOorEpochMillis: prepared.expiryISOorEpochMillis, readback: prepared.intent.readback, chainId: profile.canonicalChainId.toString(), onchainStatus: 'not_submitted', ...(allowance ? { allowance } : {}) });
   }
   async function preflight(request, wallet, jobId) {
-    await healthy(getHealth); const value = await readBody(request); if (!exact(value, ['action','params','application','signature'], ['action','params'])) fail('BAD_BODY'); if (typeof value.action !== 'string' || !SUPPORTED.has(value.action) || ['registerOperator','depositStake','withdrawCredit','withdrawStake'].includes(value.action)) fail('UNSUPPORTED_ACTION', 409); const { row, snap, chainJob } = await loadJob(jobId); const permissionlessTimeout = value.action === 'claimOpenJobTimeout' || value.action === 'claimDeliveryTimeout'; const r = role(wallet, chainJob); if (!r && !permissionlessTimeout) fail('FORBIDDEN', 403); const params = value.params;
+    await healthy(getHealth); const value = await readBody(request); if (!exact(value, ['action','params','application','signature'], ['action','params'])) fail('BAD_BODY'); if (typeof value.action !== 'string' || !SUPPORTED.has(value.action) || ['registerOperator','depositStake','withdrawCredit','withdrawStake'].includes(value.action)) fail('UNSUPPORTED_ACTION', 409); const { row, snap, chainJob } = await loadJob(jobId); const permissionlessTimeout = PERMISSIONLESS_TIMEOUTS.has(value.action); const r = role(wallet, chainJob); if (!r && !permissionlessTimeout) fail('FORBIDDEN', 403); const params = value.params;
     let args; let to = MARKETPLACE; let expected;
     const beforeVersion = BigInt(row.state_version);
     const party = (value) => { if (value == null) return null; const text = String(value).toLowerCase(); return text === '0x0000000000000000000000000000000000000000' ? null : text; };
@@ -274,9 +282,40 @@ export function createV2ActionsApi({ db, auth, readerFactory, getHealth, origin,
         const payout = BigInt(mutual.grossPayout); const refund = BigInt(mutual.refund);
         if (refund + payout !== uint(String(chainJob.reward ?? row.reward), 'READER_UNAVAILABLE')) fail('READER_UNAVAILABLE', 503);
         args = [id, expectedVersion, expectedRequest]; expected = transition(payout === 0n ? 7 : 6);
-      } else if (value.action === 'rejectMutual' || value.action === 'revokeMutual') { if (!['client','operator'].includes(r)) fail('FORBIDDEN', 403); args = [id, uint(params?.expected)]; expected = transition(Number(chainJob.status), { bump: false });
+      } else if (value.action === 'rejectMutual' || value.action === 'revokeMutual') {
+        if (!['client','operator'].includes(r)) fail('FORBIDDEN', 403);
+        if (typeof snap.readMutual !== 'function') fail('READER_UNAVAILABLE', 503);
+        let mutual; try { mutual = await snap.readMutual(id); } catch { fail('READER_UNAVAILABLE', 503); }
+        if (!mutual?.active) fail('INVALID_STATUS', 409);
+        // Only the proposer can withdraw a proposal; only the other party can reject it.
+        const isProposer = String(mutual.proposer).toLowerCase() === wallet.toLowerCase();
+        if (isProposer !== (value.action === 'revokeMutual')) fail('FORBIDDEN', 403);
+        args = [id, uint(params?.expected)]; expected = transition(Number(chainJob.status), { bump: false });
       } else if (value.action === 'claimOpenJobTimeout') { if (Number(chainJob.status) !== 0) fail('INVALID_STATUS', 409); const expectedVersion = uint(params?.expected); if (expectedVersion !== BigInt(chainJob.stateVersion)) fail('STALE_DATA', 503); if (chainNow(snap) < jobUint(chainJob, 'applyBy')) fail('INVALID_STATUS', 409); args = [id, expectedVersion]; expected = transition(7);
       } else if (value.action === 'claimDeliveryTimeout') { if (Number(chainJob.status) !== 1) fail('INVALID_STATUS', 409); if (typeof chainJob.deadlineFailureClaimed !== 'boolean' || typeof chainJob.faultReviewPending !== 'boolean') fail('READER_UNAVAILABLE', 503); if (chainJob.deadlineFailureClaimed) fail('INVALID_STATUS', 409); const expectedVersion = uint(params?.expected); if (expectedVersion !== BigInt(chainJob.stateVersion)) fail('STALE_DATA', 503); if (chainNow(snap) < jobUint(chainJob, 'deliveryDeadline')) fail('INVALID_STATUS', 409); args = [id, expectedVersion]; expected = { ...transition(7), deadlineFailureClaimed: true, faultReviewPending: true };
+      } else if (value.action === 'claimReviewTimeout') {
+        if (Number(chainJob.status) !== 2) fail('INVALID_STATUS', 409);
+        const expectedVersion = uint(params?.expected); if (expectedVersion !== BigInt(chainJob.stateVersion)) fail('STALE_DATA', 503);
+        if (chainNow(snap) < jobUint(chainJob, 'reviewDeadline')) fail('INVALID_STATUS', 409);
+        args = [id, expectedVersion]; expected = transition(6);
+      } else if (value.action === 'claimDisputeTimeout') {
+        if (Number(chainJob.status) !== 5) fail('INVALID_STATUS', 409);
+        const expectedVersion = uint(params?.expected); if (expectedVersion !== BigInt(chainJob.stateVersion)) fail('STALE_DATA', 503);
+        if (chainNow(snap) < disputeDeadline(chainJob)) fail('INVALID_STATUS', 409);
+        args = [id, expectedVersion]; expected = transition(7);
+      } else if (value.action === 'releaseFaultReview') {
+        if (typeof chainJob.faultReviewPending !== 'boolean') fail('READER_UNAVAILABLE', 503);
+        if (!chainJob.faultReviewPending) fail('INVALID_STATUS', 409);
+        const expectedVersion = uint(params?.expected); if (expectedVersion !== BigInt(chainJob.stateVersion)) fail('STALE_DATA', 503);
+        if (chainNow(snap) < jobUint(chainJob, 'faultReviewDeadline')) fail('INVALID_STATUS', 409);
+        args = [id, expectedVersion]; expected = { ...transition(Number(chainJob.status)), faultReviewPending: false, stakeReserved: '0' };
+      } else if (value.action === 'cancelOpenJob') {
+        if (r !== 'client') fail('FORBIDDEN', 403);
+        if (Number(chainJob.status) !== 0) fail('INVALID_STATUS', 409);
+        const expectedVersion = uint(params?.expected); if (expectedVersion !== BigInt(chainJob.stateVersion)) fail('STALE_DATA', 503);
+        // From applyBy onwards the contract only accepts claimOpenJobTimeout.
+        if (chainNow(snap) >= jobUint(chainJob, 'applyBy')) fail('INVALID_STATUS', 409);
+        args = [id, expectedVersion]; expected = transition(7);
       } else if (value.action === 'withdrawCredit') { fail('UNSUPPORTED_ACTION', 409);
       } else fail('UNSUPPORTED_ACTION', 409);
       const data = encode(value.action, args, to === VAULT ? 'vault' : 'marketplace'); const transaction = txForProfile(to, data); const prepared = await persistIntent(db, wallet, intentFor({ wallet, profile, action: value.action, transaction, snapshot: { blockTag: snap.blockTag, blockHash: snap.blockHash, jobId: jobId.toString() }, expected, now, readback: { kind: 'receipt-and-job-transition', action: value.action, jobId: jobId.toString(), to: transaction.to } }));

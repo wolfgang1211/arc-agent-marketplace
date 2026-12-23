@@ -61,3 +61,15 @@ test('earlier superseded versions are shown as links, unconfirmed drafts are not
   assert.match(text(tree), /earlier version, kept unchanged/); assert.match(text(tree), /saved but not the confirmed delivery/);
   await act(async () => tree.unmount());
 });
+
+test('a job that never had a delivery is not reported as a failed verification', async () => {
+  const none = { reviewContext: { jobId: '7', stateVersion: '3' }, canonicalDelivery: null, items: [] };
+  const render = async (status, payload = none) => { let tree; await act(async () => { tree = TestRenderer.create(React.createElement(DeliveryReview, { job: { ...job, status }, session: { wallet: client }, request: async () => payload })); }); const out = tree.toJSON() === null ? null : text(tree); await act(async () => tree.unmount()); return out; };
+  assert.equal(await render('Completed'), null);
+  assert.equal(await render('Refunded'), null);
+  const disputed = await render('Disputed'); assert.match(disputed, /No delivery was submitted before this dispute/); assert.match(disputed, /Playable loop/); assert.doesNotMatch(disputed, /could not be verified/);
+  // A submitted job must have a canonical delivery, and stored content without one stays suspicious.
+  assert.match(await render('Submitted'), /could not be verified/);
+  assert.match(await render('Completed', { ...none, items: [{ jobId: '7', version: '1', contentHash: hash, content }] }), /could not be verified/);
+  assert.match(await render('Completed', { ...none, reviewContext: { jobId: '7', stateVersion: '4' } }), /could not be verified/);
+});

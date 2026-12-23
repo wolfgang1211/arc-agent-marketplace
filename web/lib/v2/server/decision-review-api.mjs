@@ -47,7 +47,8 @@ function resolved(events,j,id,profile) {
   try{
    const gross=dec(String(da.grossPayout??''),'READER_UNAVAILABLE'),refund=dec(String(da.refund??''),'READER_UNAVAILABLE');
    if(gross!==String(sa.grossPayout)||refund!==String(sa.refund)||BigInt(gross)+BigInt(refund)!==BigInt(j.reward)||lower(sa.operator)!==lower(j.operator))continue;
-   const outcome=gross==='0'?'0':BigInt(gross)===BigInt(j.reward)?'1':'2';
+   // Solidity DisputeOutcome: None=0, ClientRefund=1, FullOperator=2, Partial=3.
+   const outcome=gross==='0'?'1':BigInt(gross)===BigInt(j.reward)?'2':'3';
    if(String(da.outcome)!==outcome||stat(j.status)!==(gross==='0'?7:6))continue;
    const isFault=Boolean(fault||sl);let historicalStake;
    if(isFault){

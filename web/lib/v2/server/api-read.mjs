@@ -182,7 +182,7 @@ function actionContext(job, mutual, blockTimestamp) {
   const status = uintValue(job.status); const stateVersion = uintValue(job.stateVersion);
   if (status === null || status > 8n || stateVersion === null) return null;
   const now = blockTimestamp; const deadline = (key) => uintValue(job[key]);
-  let financialWindowOpen = false;
+  let financialWindowOpen = false; let disputeDeadline = null;
   if (status === 0n) financialWindowOpen = true;
   else if (status === 1n) { const value = deadline('deliveryDeadline'); financialWindowOpen = value !== null && now < value; }
   else if (status === 2n) { const value = deadline('reviewDeadline'); financialWindowOpen = value !== null && now < value; }
@@ -192,7 +192,8 @@ function actionContext(job, mutual, blockTimestamp) {
     const episodeStart = deadline('episodeStart'); const used = deadline('disputeTimeUsed'); const lastAction = deadline('lastAdminActionAt');
     if (episodeStart !== null && used !== null && lastAction !== null && episodeStart + 21n * 86400n >= used) {
       const hard = episodeStart + 21n * 86400n - used; const idle = lastAction + 7n * 86400n;
-      financialWindowOpen = now < (hard < idle ? hard : idle);
+      disputeDeadline = hard < idle ? hard : idle;
+      financialWindowOpen = now < disputeDeadline;
     }
   }
   const party = (value) => typeof value === 'string' && ADDRESS.test(value) && !/^0x0{40}$/i.test(value);
@@ -202,7 +203,13 @@ function actionContext(job, mutual, blockTimestamp) {
   const out = { mutual: { proposable: status < 6n && financialWindowOpen }, timeout: {
     openJobClaimable: status === 0n && deadline('applyBy') !== null && now >= deadline('applyBy'),
     deliveryClaimable: status === 1n && deadline('deliveryDeadline') !== null && now >= deadline('deliveryDeadline') && job.deadlineFailureClaimed === false,
+    reviewClaimable: status === 2n && deadline('reviewDeadline') !== null && now >= deadline('reviewDeadline'),
+    disputeClaimable: status === 5n && disputeDeadline !== null && now >= disputeDeadline,
+    faultReleasable: job.faultReviewPending === true && deadline('faultReviewDeadline') !== null && now >= deadline('faultReviewDeadline'),
   } };
+  // The one clock that decides what happens next if nobody acts.
+  const clock = status === 0n ? ['apply', deadline('applyBy')] : status === 1n ? ['delivery', deadline('deliveryDeadline')] : status === 2n ? ['review', deadline('reviewDeadline')] : status === 3n ? ['revision', deadline('correctionDeadline')] : status === 5n ? ['dispute', disputeDeadline] : job.faultReviewPending === true ? ['fault', deadline('faultReviewDeadline')] : null;
+  if (clock && clock[1] !== null) out.timeout.next = { kind: clock[0], at: clock[1].toString(), passed: now >= clock[1] };
   if (currentMutual) out.mutual = { proposable: out.mutual.proposable, active: true, version: version.toString(), jobStateVersion: requestStateVersion.toString(), proposer, expiry: expiry.toString() };
   return out;
 }
@@ -267,6 +274,11 @@ function expectedState(intent, actual, context = {}) {
     for (const role of ['client', 'operator', 'resolver']) if (Object.hasOwn(expected, role) && party(actual[role]) !== party(expected[role])) return null;
     const state = { action: expected.action, jobId: String(actual.jobId), stateVersion: String(actual.stateVersion), status: Number(actual.status) };
     for (const role of ['client', 'operator', 'resolver']) if (Object.hasOwn(expected, role) || actual[role] != null) state[role] = party(actual[role]);
+    if (expected.action === 'releaseFaultReview') {
+      if (actual.faultReviewPending !== false || uintValue(actual.stakeReserved) !== 0n) return null;
+      state.faultReviewPending = false; state.stakeReserved = '0';
+      return state;
+    }
     if (expected.deadlineFailureClaimed !== undefined || expected.faultReviewPending !== undefined) {
       if (actual.deadlineFailureClaimed !== true || actual.faultReviewPending !== true || typeof context.blockTimestamp !== 'bigint') return null;
       if (BigInt(actual.faultReviewDeadline) !== context.blockTimestamp + 7n * 86400n) return null;

@@ -44,7 +44,7 @@ node scripts\v2-local-arc-control.mjs status
 node scripts\v2-local-arc-smoke.mjs
 ```
 
-Her senaryo için yeni küçük iş kullan; Job #6/#7 ve tarihsel Job #1-5 yeniden oynanmaz. Pending/belirsiz işlem tekrar gönderilmez; önce orijinal hash, receipt ve canonical state araştırılır. Cancel open job mevcut UI/API'da devre dışıdır; Job #6 kabulü `claimOpenJobTimeout` içindir.
+Her senaryo için yeni küçük iş kullan; Job #6/#7 ve tarihsel Job #1-5 yeniden oynanmaz. Pending/belirsiz işlem tekrar gönderilmez; önce orijinal hash, receipt ve canonical state araştırılır. Açık işi iptal (`cancelOpenJob`) ve süre dolunca çalışan çıkışlar (`claimReviewTimeout`, `claimDisputeTimeout`, `releaseFaultReview`) 23 Aralık 2026'da arayüze eklendi; kanıt yerel EVM testidir (`web/test/v2-safe-exits.test.mjs`), gerçek testnet kabulü değildir. Job #6 kabulü `claimOpenJobTimeout` içindir.
 
 ## M1-M2: gezinme, Rabby ağı ve oturum
 

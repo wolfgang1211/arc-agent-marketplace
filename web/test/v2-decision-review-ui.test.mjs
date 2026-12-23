@@ -4,7 +4,7 @@ import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 import { JobActionPanel, ResolverActionPanel } from '../app/v2/_components/action-panels.js';
 import { documentHash } from '../lib/v2/ui-actions.mjs';
-import { DecisionReview, RevisionReview } from '../app/v2/_components/decision-review.mjs';
+import { DecisionReview, RevisionReview, IncomingMutualCard } from '../app/v2/_components/decision-review.mjs';
 
 const wallet = '0x1111111111111111111111111111111111111111';
 const session = { authenticated: true, wallet, csrf: 'csrf' };
@@ -40,7 +40,7 @@ test('incoming mutual card has only card accept/reject and stale accept refreshe
   globalThis.fetch = async (path, init) => { calls.push({ path, body: init?.body && JSON.parse(init.body) }); return path.endsWith('decision-review') && (!init || init.method === 'GET') ? response({ context: { jobId: '7', stateVersion: '3', block: '9', blockHash: hash }, mutual: { active: true, version: '4', jobStateVersion: '3', proposer: '0x2222222222222222222222222222222222222222', client: wallet, operator:job.operator, expiry: '999', refund: '250000', grossPayout: '750000', fee: '10000', operatorNet: '740000' }, resolved: null }) : response({ error: 'STALE_DATA' }, 409); };
   try {
     const renderer = TestRenderer.create(React.createElement(DecisionReview, { job, session, health })); await act(async () => {});
-    assert.match(text(renderer), /250000|0\.25/); assert.match(text(renderer), /operatorNet/);
+    assert.match(text(renderer), /250000|0\.25/); assert.match(text(renderer), /Operator receives/); assert.match(text(renderer), /0\.74 USDC/);
     assert.equal(renderer.root.findAllByType('button').filter((x) => /Accept settlement|Reject settlement/.test(x.children.join(''))).length, 2);
     await act(async () => button(renderer, 'Accept settlement').props.onClick());
     assert.equal(calls.filter((x) => x.body?.action === 'acceptMutual').length, 1);
@@ -81,5 +81,26 @@ test('decision review is hidden when there is nothing to decide, and on terminal
     assert.equal(renderer.toJSON(), null, 'completed job hides a failed optional decision read');
     await act(async () => { renderer = TestRenderer.create(React.createElement(DecisionReview, { job, session, health })); });
     assert.match(text(renderer), /Unable to load the private review/, 'active job still surfaces the failure before acting');
+  } finally { globalThis.fetch = old; }
+});
+
+test('settlement card names who proposed it and never repeats the proposer as the counterparty', async () => {
+  const client = '0x5555555555555555555555555555555555555555', operator = '0x6666666666666666666666666666666666666666';
+  const mutual = { active: true, version: '1', jobStateVersion: '3', client, operator, expiry: '1800000000', refund: '400000', grossPayout: '600000', fee: '30000', operatorNet: '570000' };
+  for (const [proposer, name, viewer] of [[operator, 'Operator', client], [client, 'Client', operator]]) {
+    const renderer = TestRenderer.create(React.createElement(IncomingMutualCard, { mutual: { ...mutual, proposer }, wallet: viewer, onAccept() {}, onReject() {} }));
+    const rows = renderer.root.findAllByType('dd').map((node) => node.children.join(''));
+    assert.equal(rows[0], name); assert.deepEqual(rows.slice(1, 5), ['0.4 USDC', '0.6 USDC', '0.03 USDC', '0.57 USDC']);
+    assert.equal(rows.filter((value) => value === proposer).length, 1);
+    renderer.unmount();
+  }
+});
+
+test('revision card is hidden on a closed job that never had a revision request', async () => {
+  const old = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => response({ context: { jobId: '7', stateVersion: '3', deliveryVersion: '0' }, notes: [] });
+    let renderer; await act(async () => { renderer = TestRenderer.create(React.createElement(RevisionReview, { job: { ...job, status: '7' }, session, health })); });
+    assert.equal(renderer.toJSON(), null);
   } finally { globalThis.fetch = old; }
 });

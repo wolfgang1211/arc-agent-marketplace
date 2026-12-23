@@ -69,7 +69,7 @@ test('offline loopback HTTP: actual transaction handler waits for canonical DB c
   }
 });
 
-test('real AccountActionPanel preserves action/hash after a hard verification failure instead of Action: draft', async () => {
+test('real AccountActionPanel preserves action/hash after a hard verification failure instead of Draft', async () => {
   const previous = { fetch: globalThis.fetch, provider: globalThis.ethereum, storage: globalThis.localStorage };
   const map = new Map();
   const clientProfile = { id: profile.name, chainId: String(profile.canonicalChainId), rpcUrl: profile.rpcUrl, marketplace: profile.marketplace, vault: profile.vault, usdc: profile.usdc };
@@ -94,8 +94,9 @@ test('real AccountActionPanel preserves action/hash after a hard verification fa
     });
     const rendered = JSON.stringify(renderer.toJSON());
     assert.ok(rendered.includes(hash));
-    assert.ok(rendered.includes('Action: registerOperator'));
-    assert.ok(!rendered.includes('Action: draft'));
+    const state = renderer.root.find((node) => node.type === 'div' && node.props['data-testid'] === 'v2-tx-state');
+    assert.ok(state.findAllByType('div').some((node) => node.children.join('') === 'Register operator'));
+    assert.ok(!rendered.includes('"Draft"'));
     assert.ok(!rendered.includes('Transaction confirmed.'));
     assert.ok(rendered.includes('Do not submit again'));
     assert.equal(map.size, 1);

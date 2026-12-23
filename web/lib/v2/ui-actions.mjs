@@ -3,6 +3,7 @@ import { keccak256, stringToHex } from 'viem';
 export const JOB_ACTIONS = Object.freeze([
   'awardJob', 'cancelOpenJob', 'submitDelivery', 'submitRevision', 'approve', 'requestRevision', 'openDispute', 'resolveDispute', 'postJob',
   'proposeMutual', 'acceptMutual', 'rejectMutual', 'revokeMutual', 'withdrawStake', 'timeoutClaim',
+  'claimOpenJobTimeout', 'claimDeliveryTimeout', 'claimReviewTimeout', 'claimDisputeTimeout', 'releaseFaultReview',
 ]);
 export const STATUS = Object.freeze({ open: 0, inprogress: 1, submitted: 2, revisionpending: 3, accessrecovery: 4, disputed: 5, completed: 6, refunded: 7, cancelled: 8 });
 export const JOB_CATEGORIES = Object.freeze([
@@ -53,12 +54,24 @@ function pushTimeouts(actions, job, wallet, status) {
   if (!canonicalAddress(wallet)) return;
   if (status === STATUS.open && job?.timeout?.openJobClaimable === true) actions.push('claimOpenJobTimeout');
   if (status === STATUS.inprogress && job?.timeout?.deliveryClaimable === true) actions.push('claimDeliveryTimeout');
+  if (status === STATUS.submitted && job?.timeout?.reviewClaimable === true) actions.push('claimReviewTimeout');
+  if (status === STATUS.disputed && job?.timeout?.disputeClaimable === true) actions.push('claimDisputeTimeout');
+  if (job?.timeout?.faultReleasable === true) actions.push('releaseFaultReview');
+}
+// Once the governing deadline has passed the contract rejects every ordinary
+// action for that state, so only the matching timeout exit is offered.
+function deadlinePassed(job, status) {
+  const timeout = job?.timeout;
+  return (status === STATUS.open && timeout?.openJobClaimable === true)
+    || (status === STATUS.inprogress && timeout?.deliveryClaimable === true)
+    || (status === STATUS.submitted && timeout?.reviewClaimable === true)
+    || (status === STATUS.disputed && timeout?.disputeClaimable === true);
 }
 export function availableActions(job, wallet) {
   const role = jobRole(job, wallet); const status = normalizeStatus(job?.status);
   if (status == null) return [];
   const actions = [];
-  if (!role) { pushTimeouts(actions, job, wallet, status); return actions; }
+  if (!role || deadlinePassed(job, status)) { pushTimeouts(actions, job, wallet, status); return actions; }
   if (role === 'client' && status === STATUS.open && !canonicalAddress(job.operator)) actions.push('awardJob', 'cancelOpenJob');
   if (role === 'operator' && status === STATUS.inprogress) actions.push('submitDelivery');
   if (role === 'operator' && status === STATUS.revisionpending) actions.push('submitRevision');
@@ -70,7 +83,12 @@ export function availableActions(job, wallet) {
   // A settlement needs a counterparty: only offer it once an operator is assigned.
   if ((role === 'client' || role === 'operator') && mutual?.proposable === true && status >= 1 && canonicalAddress(job.operator)) actions.push('proposeMutual');
   const mutualVersion = job?.mutualRequestVersion ?? job?.data?.mutualRequestVersion ?? mutual?.version;
-  if ((role === 'client' || role === 'operator') && mutualVersion != null) actions.push('acceptMutual', 'rejectMutual', 'revokeMutual');
+  if ((role === 'client' || role === 'operator') && mutualVersion != null) {
+    // The proposer can only withdraw; the counterparty can only accept or reject.
+    const proposer = canonicalAddress(mutual?.proposer);
+    if (proposer && proposer === canonicalAddress(wallet)) actions.push('revokeMutual');
+    else if (proposer) actions.push('acceptMutual', 'rejectMutual');
+  }
   pushTimeouts(actions, job, wallet, status);
   return actions;
 }

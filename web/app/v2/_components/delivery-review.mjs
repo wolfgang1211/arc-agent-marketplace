@@ -47,6 +47,11 @@ export function DeliveryReview({ job, session, request = v2Request }) {
   const review = state?.payload ? readDeliveryReview(state.payload, job) : null;
   const delivery = review?.delivery;
   const url = safeDeliveryUrl(delivery?.content?.link);
+  // A disputed or closed job may never have had a delivery; that is not a failed check.
+  const code = normalizeStatus(job.status)?.code;
+  const p = state?.payload;
+  const none = code >= 5 && p?.canonicalDelivery === null && Array.isArray(p.items) && !p.items.length && p.reviewContext?.jobId === String(job.jobId) && p.reviewContext?.stateVersion === String(job.stateVersion);
+  if (none) return code === 5 ? h('section', { className: 'v2-panel', 'aria-label': 'Delivery review' }, h('h2', null, 'Submitted delivery'), h('p', { className: 'v2-muted' }, 'No delivery was submitted before this dispute.'), criteriaView(job.document?.criteria)) : null;
   return h('section', { className: 'v2-panel v2-stack', 'aria-label': 'Delivery review' },
     h('h2', null, 'Submitted delivery'),
     h('p', { className: 'v2-muted' }, 'Open and test the submitted work, then compare it with the acceptance criteria before choosing Approve or Request revision. A confirmed submission is not proof that the work meets the requirements.'),

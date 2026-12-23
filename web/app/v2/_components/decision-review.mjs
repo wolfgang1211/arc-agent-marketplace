@@ -34,7 +34,7 @@ export function RevisionReview({ job, session, health, onRefresh, request=v2Requ
  const [note,setNote]=useState(''),[criterion,setCriterion]=useState(''),[review,setReview]=useState(null),[error,setError]=useState(null),[saving,setSaving]=useState(false);const action=useAction(onRefresh);
  const signature=JSON.stringify([identity(job,session),note,criterion]),live=useRef(signature),lock=useRef(false);live.current=signature;
  const context=state.data?.context||{}, current=review?.signature===signature?review:null;
- const canRequest=jobRole(job,session?.wallet)==='client'&&normalizeStatus(job.status)?.code===2;
+ const canRequest=jobRole(job,session?.wallet)==='client'&&normalizeStatus(job.status)?.code===2&&job.timeout?.reviewClaimable!==true;
  const change=setter=>e=>{setter(e.target.value);setReview(null);setError(null);};
  const prepare=async()=>{if(lock.current||!canRequest||!ready(session,health)||state.loading||state.error)return;const captured=signature;lock.current=true;setSaving(true);try{
   if(!note.trim()||!criterion.trim()||!uint(context.deliveryVersion))throw new Error();
@@ -44,12 +44,13 @@ export function RevisionReview({ job, session, health, onRefresh, request=v2Requ
  }catch(e){if(live.current===captured)setError(e);}finally{lock.current=false;setSaving(false);}};
  const confirm=()=>{if(!current||!ready(session,health)||action.pending)return;const saved=current.saved,params={criterionHash:saved.criterionHash,referenceHash:saved.referenceHash,expected:saved.expectedStateVersion};return action.run(`revision-${job.jobId}-${saved.id}`,async key=>{try{return await request(`/api/v2/jobs/${encodeURIComponent(job.jobId)}/preflight`,{method:'POST',csrfToken:session.csrf,idempotencyKey:key,body:{action:'requestRevision',params}});}catch(e){setReview(null);void state.load();throw e;}},JSON.stringify(params));};
  if(!allowed(job,session)||![2,3,5,6,7].includes(normalizeStatus(job.status)?.code))return null;
+ if(!state.loading&&!state.error&&!state.data?.notes?.length&&!canRequest&&!error&&!action.error)return null;
  return h('section',{className:'v2-panel v2-stack','aria-label':'Revision review','data-testid':'revision-review'},state.loading?h('p',{role:'status'},'Loading revision context…'):null,h(ErrorView,{error:state.error}),state.data?.notes?.map((n,i)=>h(RevisionRequestedCard,{key:n.id||i,note:n,context})),canRequest?h(React.Fragment,null,h('h2',null,'Request a revision'),h('p',{className:'v2-muted'},'Name the acceptance criterion and exact change. The saved note is private to job parties.'),h('label',{className:'v2-field'},h('span',null,'Revision notes'),h('textarea',{className:'v2-input',name:'revisionNote',rows:4,value:note,onChange:change(setNote)})),h('label',{className:'v2-field'},h('span',null,'Requested criterion'),h('input',{className:'v2-input',name:'criterionReference',value:criterion,onChange:change(setCriterion)})),current?h('section',{'data-testid':'revision-confirmation'},h('h3',null,'Review before sending'),h(ReviewRows,{values:{'Revision note':current.saved.note,'Requested criterion':current.saved.criterionReference,'Delivery being revised':`Version ${current.saved.deliveryVersion}`}}),h('details',null,h('summary',null,'Technical details'),h(ReviewRows,{values:{'Criterion hash':current.saved.criterionHash,'Note hash':current.saved.referenceHash}})),h('button',{className:'v2-btn',type:'button',disabled:action.pending||!ready(session,health),onClick:confirm},'Confirm revision request')):h('button',{className:'v2-btn',type:'button',disabled:saving||state.loading||Boolean(state.error)||!ready(session,health)||!note.trim()||!criterion.trim(),onClick:prepare},saving?'Saving…':'Review revision request')):null,error?h('p',{className:'v2-error',role:'alert'},'Unable to verify the saved note. Refresh before acting.'):null,action.error?h('p',{className:'v2-error',role:'alert'},action.error):null);
 }
 
 export function IncomingMutualCard({mutual,onAccept,onReject,wallet,disabled=false}) {
- if(!mutual?.active)return null;const valid=validMutual(mutual),counterpart=String(wallet).toLowerCase()===String(mutual.client).toLowerCase()?mutual.operator:mutual.client;
- return h('section',{className:'v2-panel v2-stack','aria-label':'Incoming mutual proposal'},h('h3',null,'Incoming settlement proposal'),h(ReviewRows,{values:{proposer:mutual.proposer,counterpart,refund:money(mutual.refund),grossPayout:money(mutual.grossPayout),fee:money(mutual.fee),operatorNet:money(mutual.operatorNet),expiry:utc(mutual.expiry),version:mutual.version}}),!valid?h('p',{className:'v2-warning'},'Incomplete proposal terms. Do not accept.'):null,h('div',{className:'v2-action-list'},h('button',{className:'v2-btn',type:'button',disabled:disabled||!valid,onClick:onAccept},'Accept settlement'),h('button',{className:'v2-btn secondary',type:'button',disabled:disabled||!valid,onClick:onReject},'Reject settlement')));
+ if(!mutual?.active)return null;const valid=validMutual(mutual),same=(a,b)=>String(a).toLowerCase()===String(b).toLowerCase(),proposedBy=same(mutual.proposer,mutual.client)?'Client':same(mutual.proposer,mutual.operator)?'Operator':'Unknown';
+ return h('section',{className:'v2-panel v2-stack','aria-label':'Incoming mutual proposal'},h('h3',null,'Incoming settlement proposal'),h(ReviewRows,{values:{'Proposed by':proposedBy,'Client gets back':money(mutual.refund),'Operator payment':money(mutual.grossPayout),'Platform fee':money(mutual.fee),'Operator receives':money(mutual.operatorNet),'Offer expires':utc(mutual.expiry),'Proposer address':mutual.proposer}}),!valid?h('p',{className:'v2-warning'},'Incomplete proposal terms. Do not accept.'):null,h('div',{className:'v2-action-list'},h('button',{className:'v2-btn',type:'button',disabled:disabled||!valid,onClick:onAccept},'Accept settlement'),h('button',{className:'v2-btn secondary',type:'button',disabled:disabled||!valid,onClick:onReject},'Reject settlement')));
 }
 export function RevisionRequestedCard({note,context}) {
  if(!note)return null;
@@ -68,9 +69,9 @@ export function DecisionReview({job,session,health,onRefresh,resolver=false,requ
  const run=name=>{if(!incoming||!ready(session,health)||state.loading||state.error||action.pending)return;const params={expected:m.jobStateVersion,expectedRequestVersion:m.version};return action.run(`mutual-${job.jobId}-${name}-${m.version}`,async key=>{try{return await request(`/api/v2/jobs/${encodeURIComponent(job.jobId)}/preflight`,{method:'POST',csrfToken:session.csrf,idempotencyKey:key,body:{action:name,params}});}catch(e){void state.load();throw e;}},JSON.stringify(params));};
  const code=normalizeStatus(job.status)?.code;
  if(!allowed(job,session)||![1,2,3,4,5,6,7].includes(code))return null;
- const terminal=code===6||code===7, hasContent=incoming||Boolean(m?.active)||Boolean(state.data?.resolved)||code===5;
- // Show the card only when there is a decision to review: an incoming proposal,
- // an active dispute, or a resolved dispute outcome. Terminal jobs cannot act,
+ const terminal=code===6||code===7, hasContent=incoming||Boolean(m?.active&&!validMutual(m))||Boolean(state.data?.resolved);
+ // Show the card only when there is a decision to review: an incoming proposal
+ // or a resolved dispute outcome. Terminal jobs cannot act,
  // so a failed optional read there is hidden instead of shown as an error.
  if(!state.loading&&!state.error&&!hasContent&&!action.error)return null;
  if(terminal&&state.error)return null;

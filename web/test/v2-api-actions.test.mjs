@@ -144,7 +144,7 @@ test('account preflight exposes only canonical account actions with reader-backe
 });
 
 test('advertised action manifest is complete and selected by immutable full signature', () => {
-  const expected = ['postJob','awardJob','submitDelivery','submitRevision','approve','requestRevision','openDispute','resolveDispute','proposeMutual','acceptMutual','rejectMutual','revokeMutual','claimOpenJobTimeout','claimDeliveryTimeout','withdrawCredit','registerOperator','depositStake','withdrawStake'];
+  const expected = ['postJob','awardJob','submitDelivery','submitRevision','approve','requestRevision','openDispute','resolveDispute','proposeMutual','acceptMutual','rejectMutual','revokeMutual','claimOpenJobTimeout','claimDeliveryTimeout','claimReviewTimeout','claimDisputeTimeout','releaseFaultReview','cancelOpenJob','withdrawCredit','registerOperator','depositStake','withdrawStake'];
   const actual = [...manifest.contracts.marketplace.abi, ...manifest.contracts.vault.abi].map((item) => item.name);
   assert.deepEqual(new Set(actual), new Set(expected));
   assert.equal(actual.length, expected.length);

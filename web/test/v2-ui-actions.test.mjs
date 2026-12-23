@@ -15,19 +15,17 @@ const job = { jobId: '7', stateVersion: '3', reward: '1000000', status: '5', cli
 
 function findButton(renderer, label) { return renderer.root.findAllByType('button').find((node) => String(node.children.join('')) === label); }
 
-test('unsupported cancel is disabled and never requests preflight even if its handler is invoked', async () => {
+test('cancel prepares cancelOpenJob with the canonical version for the client of an open job', async () => {
   const originalFetch = globalThis.fetch;
-  let calls = 0;
-  globalThis.fetch = async () => { calls += 1; throw new Error('UNEXPECTED_REQUEST'); };
+  let submitted;
+  globalThis.fetch = async (_url, init) => { submitted = JSON.parse(init.body); return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } }); };
   let renderer;
   try {
     await act(async () => { renderer = TestRenderer.create(React.createElement(JobActionPanel, { job: { ...job, status: '0', client: session.wallet, operator: null }, session, health })); });
-    const cancel = findButton(renderer, 'Cancel open job');
-    assert.equal(cancel.props.disabled, true);
-    assert.equal(cancel.props.title, 'Not available in the current V2 API.');
+    const cancel = findButton(renderer, 'Cancel job and refund');
+    assert.equal(cancel.props.disabled, false);
     await act(async () => cancel.props.onClick());
-    assert.equal(calls, 0);
-    assert.match(JSON.stringify(renderer.toJSON()), /This action is not supported by the current V2 API/);
+    assert.deepEqual(submitted, { action: 'cancelOpenJob', params: { expected: '3' } });
   } finally { renderer?.unmount(); globalThis.fetch = originalFetch; }
 });
 
@@ -88,7 +86,16 @@ test('role/status matrix exposes only canonical actions', () => {
     ['resolver dispute', { client, operator, resolver, status: 5 }, resolver, ['resolveDispute']],
     ['wrong wallet', { client, operator, resolver, status: 1 }, '0x4444444444444444444444444444444444444444', []],
     ['outsider delivery timeout', { client, operator, resolver, status: 1, timeout: { deliveryClaimable: true } }, '0x4444444444444444444444444444444444444444', ['claimDeliveryTimeout']],
-    ['operator delivery timeout', { client, operator, resolver, status: 1, timeout: { deliveryClaimable: true } }, operator, ['submitDelivery', 'openDispute', 'claimDeliveryTimeout']],
+    ['operator delivery timeout', { client, operator, resolver, status: 1, timeout: { deliveryClaimable: true } }, operator, ['claimDeliveryTimeout']],
+    ['client open expired', { client, operator: null, resolver, status: 0, timeout: { openJobClaimable: true } }, client, ['claimOpenJobTimeout']],
+    ['operator review over', { client, operator, resolver, status: 2, timeout: { reviewClaimable: true } }, operator, ['claimReviewTimeout']],
+    ['client review over', { client, operator, resolver, status: 2, timeout: { reviewClaimable: true } }, client, ['claimReviewTimeout']],
+    ['client undecided dispute', { client, operator, resolver, status: 5, timeout: { disputeClaimable: true } }, client, ['claimDisputeTimeout']],
+    ['resolver too late', { client, operator, resolver, status: 5, timeout: { disputeClaimable: true } }, resolver, ['claimDisputeTimeout']],
+    ['operator collateral review over', { client, operator, resolver, status: 7, timeout: { faultReleasable: true } }, operator, ['releaseFaultReview']],
+    ['operator collateral review running', { client, operator, resolver, status: 7, timeout: { faultReleasable: false } }, operator, []],
+    ['proposer can only withdraw', { client, operator, resolver, status: 1, mutual: { proposable: true, active: true, version: '1', proposer: operator } }, operator, ['submitDelivery', 'openDispute', 'proposeMutual', 'revokeMutual']],
+    ['counterparty can only answer', { client, operator, resolver, status: 1, mutual: { proposable: true, active: true, version: '1', proposer: operator } }, client, ['openDispute', 'proposeMutual', 'acceptMutual', 'rejectMutual']],
   ];
   for (const [label, value, wallet, expected] of cases) { assert.deepEqual(availableActions(value, wallet), expected, label); }
   assert.equal(jobRole({ client, operator, resolver }, client), 'client');
@@ -382,7 +389,7 @@ test('open client action keeps Award primary as applications navigation and Canc
   try {
     const renderer = TestRenderer.create(React.createElement(JobActionPanel, { job: { ...job, status: '0', operator: '0x0000000000000000000000000000000000000000', client: session.wallet }, session, health }));
     const buttons = renderer.root.findAllByType('button');
-    assert.deepEqual(buttons.slice(0, 2).map((button) => button.children.join('')), ['Award', 'Cancel open job']);
+    assert.deepEqual(buttons.slice(0, 2).map((button) => button.children.join('')), ['Award', 'Cancel job and refund']);
     assert.equal(buttons[0].props.className.includes('secondary'), false);
     assert.equal(buttons[1].props.className.includes('secondary'), true);
     await act(async () => buttons[0].props.onClick());

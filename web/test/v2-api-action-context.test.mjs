@@ -18,6 +18,7 @@ function dbFor(jobRow, document = null) {
     throw new Error(`unexpected query: ${sql}`);
   } };
 }
+const IDLE = { openJobClaimable: false, deliveryClaimable: false, reviewClaimable: false, disputeClaimable: false, faultReleasable: false };
 function readerFor(job, mutual) {
   return () => ({ read: async () => ({ blockTimestamp, readJob: async () => job, readMutual: async () => mutual }) });
 }
@@ -32,7 +33,10 @@ test('actual numeric reader enum statuses produce canonical action context', asy
     const api = createV2ReadApi({ db: dbFor(row()), readerFactory: readerFor(canonical, { active: false, version: 0n }) });
     const { body } = await get(api, '/api/v2/jobs/1');
     assert.equal(body.data.mutual?.proposable, true, `numeric status ${status}`);
-    assert.deepEqual(body.data.timeout, { openJobClaimable: false, deliveryClaimable: false });
+    const { next, ...flags } = body.data.timeout;
+    assert.deepEqual(flags, IDLE);
+    const at = String(status === 5 ? blockTimestamp - 1n + 7n * 86400n : blockTimestamp + 100n);
+    assert.deepEqual(next, { 0: { kind: 'apply', at, passed: false }, 1: { kind: 'delivery', at, passed: false }, 2: { kind: 'review', at, passed: false }, 5: { kind: 'dispute', at, passed: false } }[status]);
   }
 });
 
@@ -53,7 +57,22 @@ test('detail exposes only a canonical, current mutual request and timeout contex
   assert.equal(response.status, 200);
   assert.deepEqual(body.data.document, { title: 'Public title', category: 'games', tags: ['web3'] });
   assert.deepEqual(body.data.mutual, { proposable: true, active: true, version: '4', jobStateVersion: '7', proposer: client, expiry: (blockTimestamp + 100n).toString() });
-  assert.deepEqual(body.data.timeout, { openJobClaimable: false, deliveryClaimable: false });
+  assert.deepEqual(body.data.timeout, { ...IDLE, next: { kind: 'delivery', at: (blockTimestamp + 100n).toString(), passed: false } });
+});
+
+test('every timeout exit opens exactly at its on-chain deadline and not one second earlier', async () => {
+  const base = { stateVersion: 7n, client, operator, resolver, applyBy: blockTimestamp, deliveryDeadline: blockTimestamp, reviewDeadline: blockTimestamp, correctionDeadline: blockTimestamp, episodeStart: blockTimestamp - 7n * 86400n, lastAdminActionAt: blockTimestamp - 7n * 86400n, disputeTimeUsed: 0n, deadlineFailureClaimed: false, faultReviewPending: false, faultReviewDeadline: 0n };
+  const timeoutOf = async (job) => (await get(createV2ReadApi({ db: dbFor(row()), readerFactory: readerFor(job, { active: false, version: 0n }) }), '/api/v2/jobs/1')).body.data.timeout;
+  for (const [status, flag, kind, early] of [[0, 'openJobClaimable', 'apply', { applyBy: blockTimestamp + 1n }], [1, 'deliveryClaimable', 'delivery', { deliveryDeadline: blockTimestamp + 1n }], [2, 'reviewClaimable', 'review', { reviewDeadline: blockTimestamp + 1n }], [5, 'disputeClaimable', 'dispute', { lastAdminActionAt: blockTimestamp - 7n * 86400n + 1n }]]) {
+    assert.deepEqual(await timeoutOf({ ...base, status }), { ...IDLE, [flag]: true, next: { kind, at: blockTimestamp.toString(), passed: true } }, `status ${status} at deadline`);
+    assert.deepEqual(await timeoutOf({ ...base, ...early, status }), { ...IDLE, next: { kind, at: (blockTimestamp + 1n).toString(), passed: false } }, `status ${status} before deadline`);
+  }
+  // A 21 day arbitration budget ends earlier than the idle window once it is used up.
+  assert.equal((await timeoutOf({ ...base, status: 5, lastAdminActionAt: blockTimestamp, disputeTimeUsed: 14n * 86400n })).disputeClaimable, true);
+  const held = { ...base, status: 7, deadlineFailureClaimed: true, faultReviewPending: true };
+  assert.deepEqual(await timeoutOf({ ...held, faultReviewDeadline: blockTimestamp }), { ...IDLE, faultReleasable: true, next: { kind: 'fault', at: blockTimestamp.toString(), passed: true } });
+  assert.equal((await timeoutOf({ ...held, faultReviewDeadline: blockTimestamp + 1n })).faultReleasable, false);
+  assert.deepEqual(await timeoutOf({ ...held, faultReviewPending: false, faultReviewDeadline: blockTimestamp }), IDLE);
 });
 
 test('expired, stale, or malformed mutual evidence is not exposed as an actionable request', async () => {
@@ -62,7 +81,7 @@ test('expired, stale, or malformed mutual evidence is not exposed as an actionab
   const api = createV2ReadApi({ db: dbFor(row('submitted')), readerFactory: readerFor(canonical, mutual) });
   const { body } = await get(api, '/api/v2/jobs/1');
   assert.deepEqual(body.data.mutual, { proposable: true });
-  assert.deepEqual(body.data.timeout, { openJobClaimable: false, deliveryClaimable: false });
+  assert.deepEqual(body.data.timeout, { ...IDLE, next: { kind: 'review', at: (blockTimestamp + 100n).toString(), passed: false } });
 });
 
 test('list maps bounded public document metadata without private document leakage', async () => {
